@@ -1,0 +1,17 @@
+/**
+ * @name Phoenix Graphite
+ * @description Neutral dark theme with a teal accent
+ * @author PhoenixMod
+ * @version 1.0.0
+ * @mode dark
+ */
+:root {
+  --bg-tertiary: #101114;
+  --bg-secondary: #17191e;
+  --bg-primary: #202329;
+  --bg-elevated: #292d34;
+  --accent-color: #56b6a7;
+  --text-normal: #e9edf1;
+  --text-muted: #a5adb7;
+  --ui-border-color: #343a43;
+}

@@ -62,6 +62,8 @@ fn css(light: bool, colors: &[&str; 8]) -> String {
 }
 
 fn apply(theme: &str) {
+   // Release the previous look before installing its replacement.
+   SHOWN.set(None);
    let look = if let Some(file) = theme.strip_prefix("file:") {
       apply_theme(file).map(Some)
    } else if let Some((_, light, colors)) = PRESETS.iter().find(|(name, ..)| *name == theme) {
@@ -69,8 +71,6 @@ fn apply(theme: &str) {
    } else {
       Ok(None)
    };
-   // The old look goes first, so dropping it cannot take back the new one.
-   SHOWN.set(None);
    match look {
       Ok(look) => SHOWN.set(look),
       Err(LookError::Failed(why)) => write(Level::Warn, &why),

@@ -1,7 +1,4 @@
-use std::{
-   cell::RefCell,
-   collections::HashMap,
-};
+use std::cell::RefCell;
 
 use sunbird::plugin::{
    gateway::{
@@ -37,101 +34,93 @@ use sunbird_sdk::{
 
 #[derive(Clone, Copy, sunbird_sdk::Choice)]
 enum Service {
-   #[choice(value = "google", label = "Google Translate")]
-   Google,
-   #[choice(value = "kagi", label = "Kagi, standard quality")]
-   Kagi,
-   #[choice(
-      value = "kagi-best",
-      label = "Kagi, best quality (about 10x the usage)"
-   )]
-   KagiBest,
+   #[choice(value = "libretranslate", label = "LibreTranslate (local or self-hosted)")]
+   LibreTranslate,
+   #[choice(value = "deepl-free", label = "DeepL API Free")]
+   DeepLFree,
+   #[choice(value = "deepl-pro", label = "DeepL API Pro")]
+   DeepLPro,
 }
 
 #[derive(sunbird_sdk::Settings)]
 struct Options {
    #[setting(
       key = "channels",
-      title = "Channels",
-      description = "Channel IDs to translate, separated by commas",
+      title = "Automatic translation channels",
+      description = "Comma-separated channel IDs. Empty = manual translation only. Text is sent to the selected provider.",
       default = ""
    )]
-   channels:   String,
+   channels: String,
    #[setting(
       key = "target",
       title = "Target language",
-      description = "Language code to translate into, like en or de",
-      default = "en"
+      description = "Language code, e.g. es, en, ja",
+      default = "es"
    )]
-   target:     String,
-   #[setting(key = "service", title = "Service", default = Service::Google)]
-   service:    Service,
+   target: String,
+   #[setting(key = "service", title = "Service", default = Service::LibreTranslate)]
+   service: Service,
    #[setting(
-      key = "kagiToken",
-      title = "Kagi session token",
-      description = "The token from the Session Link in kagi.com/settings/user_details",
-      default = "",
-      secret
+      key = "libreEndpoint",
+      title = "LibreTranslate endpoint",
+      description = "Full /translate URL. Use HTTPS for remote hosts or HTTP on localhost:5000.",
+      default = "http://127.0.0.1:5000/translate"
    )]
-   kagi_token: String,
+   libre_endpoint: String,
+   #[setting(key = "libreKey", title = "LibreTranslate API key", default = "", secret)]
+   libre_key: String,
+   #[setting(key = "deepLKey", title = "DeepL API key", default = "", secret)]
+   deepl_key: String,
 }
 
-const GOOGLE_KEY: &str = "AIzaSyDLEeFI5OtFBwYBIoK_jj5m32rZK5CkCXA";
 const MAX_NOTES: usize = 512;
 
 #[derive(sunbird_sdk::FromJson)]
-struct SupportedLanguages {
-   #[json(rename = "sourceLanguages", default)]
-   source_languages: Vec<SourceLanguage>,
-}
-
-#[derive(sunbird_sdk::FromJson)]
-struct SourceLanguage {
+struct DetectedLanguage {
    language: String,
-   name:     String,
 }
 
 #[derive(sunbird_sdk::FromJson)]
-struct GoogleResponse {
-   translation:     String,
-   #[json(rename = "sourceLanguage")]
-   source_language: String,
-}
-
-#[derive(sunbird_sdk::FromJson)]
-struct KagiResponse {
-   translation:       String,
-   #[json(rename = "detected_language")]
-   detected_language: Option<KagiLanguage>,
-}
-
-#[derive(sunbird_sdk::FromJson)]
-struct KagiLanguage {
-   iso:   String,
-   label: String,
+struct LibreResponse {
+   #[json(rename = "translatedText")]
+   translated_text: String,
+   #[json(rename = "detectedLanguage")]
+   detected_language: Option<DetectedLanguage>,
 }
 
 #[derive(sunbird_sdk::ToJson)]
-struct KagiBody {
-   text:            String,
-   #[json(rename = "source_lang")]
-   source_lang:     String,
-   #[json(rename = "target_lang")]
-   target_lang:     String,
-   #[json(rename = "skip_definition")]
-   skip_definition: bool,
-   model:           String,
+struct LibreBody {
+   q: String,
+   source: String,
+   target: String,
+   format: String,
+   api_key: String,
+}
+
+#[derive(sunbird_sdk::FromJson)]
+struct DeepLResponse {
+   translations: Vec<DeepLTranslation>,
+}
+
+#[derive(sunbird_sdk::FromJson)]
+struct DeepLTranslation {
+   text: String,
+   detected_source_language: String,
+}
+
+#[derive(sunbird_sdk::ToJson)]
+struct DeepLBody {
+   text: Vec<String>,
+   target_lang: String,
 }
 
 struct Translation {
-   text:  String,
-   from:  String,
-   label: String,
+   text: String,
+   from: String,
 }
 
 thread_local! {
    static NOTES: RefCell<Vec<(u64, String)>> = const { RefCell::new(Vec::new()) };
-   static LANGUAGE_NAMES: RefCell<Option<HashMap<String, String>>> = const { RefCell::new(None) };
    static DECORATOR: RefCell<Option<Decorator>> = const { RefCell::new(None) };
    static HOOKS: RefCell<Option<Subscription>> = const { RefCell::new(None) };
    static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
@@ -141,167 +130,80 @@ fn base_language(code: &str) -> String {
    code.split('-').next().unwrap_or(code).to_ascii_lowercase()
 }
 
-async fn language_names() -> HashMap<String, String> {
-   if let Some(map) = LANGUAGE_NAMES.with_borrow(|map| map.clone()) {
-      return map;
+fn libre_url_allowed(url: &str) -> bool {
+   if url.chars().any(|c| c.is_whitespace() || c.is_control()) || url.contains(['\\', '?', '#', '@']) {
+      return false;
    }
-   let response = fetch(HttpRequest {
-      method:  HttpMethod::Get,
-      url:     format!("https://translate-pa.googleapis.com/v1/supportedLanguages?client=gtx&display_language=en&key={GOOGLE_KEY}"),
-      headers: vec![],
-      body:    None,
-   })
-   .await;
-   let Ok(response) = response else {
-      return HashMap::new();
-   };
-   let body = String::from_utf8_lossy(&response.body);
-   let Some(parsed) = SupportedLanguages::parse(&body) else {
-      return HashMap::new();
-   };
-   let map = parsed
-      .source_languages
-      .into_iter()
-      .map(|entry| (entry.language, entry.name))
-      .collect::<HashMap<_, _>>();
-   LANGUAGE_NAMES.with_borrow_mut(|slot| *slot = Some(map.clone()));
-   map
+   if url.starts_with("https://") {
+      return url.strip_prefix("https://").is_some_and(|rest| {
+         rest.split_once('/').is_some_and(|(host, path)| !host.is_empty() && !path.is_empty())
+      });
+   }
+   // Plain HTTP is only for the local default server, not remote services.
+   ["http://127.0.0.1:5000/", "http://localhost:5000/"]
+      .iter().any(|prefix| url.starts_with(*prefix))
 }
 
-async fn language_name(code: &str) -> String {
-   let map = language_names().await;
-   map.get(code).cloned().unwrap_or_else(|| code.to_owned())
-}
-
-async fn google(text: &str, target: &str) -> Result<Translation, String> {
-   let query = [
-      ("params.client", "gtx"),
-      ("dataTypes", "TRANSLATION"),
-      ("key", GOOGLE_KEY),
-      ("query.sourceLanguage", "auto"),
-      ("query.targetLanguage", target),
-      ("query.text", text),
-   ]
-   .iter()
-   .map(|(name, value)| format!("{name}={}", url_encode(value)))
-   .collect::<Vec<_>>()
-   .join("&");
+async fn post(url: String, body: String, mut headers: Vec<(String, String)>) -> Result<String, String> {
+   headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
    let response = fetch(HttpRequest {
-      method:  HttpMethod::Get,
-      url:     format!("https://translate-pa.googleapis.com/v1/translate?{query}"),
-      headers: vec![],
-      body:    None,
+      method: HttpMethod::Post,
+      url,
+      headers,
+      body: Some(body.into_bytes()),
    })
-   .await?;
+   .await
+   .map_err(|_| "Could not reach the selected translation provider".to_owned())?;
    if response.status != 200 {
-      return Err(format!("Google answered {}", response.status));
+      return Err(format!("Translation provider returned HTTP {}", response.status));
    }
-   let body = String::from_utf8_lossy(&response.body);
-   let Some(parsed) = GoogleResponse::parse(&body) else {
-      return Err("Google answered something that is not JSON".to_owned());
-   };
-   let label = language_name(&parsed.source_language).await;
-   Ok(Translation {
-      text: parsed.translation,
-      from: parsed.source_language,
-      label,
-   })
+   String::from_utf8(response.body).map_err(|_| "Invalid UTF-8 response".to_owned())
 }
 
-async fn kagi(token: &str, best: bool, text: &str, target: &str) -> Result<Translation, String> {
-   let body = KagiBody {
-      text:            text.to_owned(),
-      source_lang:     "auto".to_owned(),
-      target_lang:     target.to_owned(),
-      skip_definition: true,
-      model:           if best {
-         "best".to_owned()
-      } else {
-         "standard".to_owned()
-      },
-   }
-   .to_json();
-   let response = fetch(HttpRequest {
-      method:  HttpMethod::Post,
-      url:     format!(
-         "https://translate.kagi.com/api/translate?token={}",
-         url_encode(token)
-      ),
-      headers: vec![("Content-Type".to_owned(), "application/json".to_owned())],
-      body:    Some(body.into_bytes()),
-   })
-   .await?;
-   match response.status {
-      200 => {},
-      429 => {
-         write(Level::Warn, "Kagi quota exceeded, using Google");
-         return google(text, target).await;
-      },
-      401 | 403 => return Err("Kagi rejected the session token".to_owned()),
-      status => {
-         let text = String::from_utf8_lossy(&response.body).into_owned();
-         return Err(format!("Kagi answered {status}: {text}"));
-      },
-   }
-   let body = String::from_utf8_lossy(&response.body);
-   let Some(parsed) = KagiResponse::parse(&body) else {
-      return Err("Kagi answered something that is not JSON".to_owned());
-   };
-   let detected = parsed.detected_language;
-   Ok(Translation {
-      text:  parsed.translation,
-      from:  detected
-         .as_ref()
-         .map(|lang| lang.iso.clone())
-         .unwrap_or_default(),
-      label: detected.map(|lang| lang.label).unwrap_or_default(),
-   })
-}
-
-async fn translate(
-   text: &str,
-   target: &str,
-   service: Service,
-   token: &str,
-) -> Result<Translation, String> {
-   match service {
-      Service::Google => google(text, target).await,
-      Service::Kagi => {
-         if token.trim().is_empty() {
-            write(
-               Level::Warn,
-               "Kagi is selected without a session token, using Google",
-            );
-            google(text, target).await
-         } else {
-            kagi(token.trim(), false, text, target).await
+async fn translate(text: &str, target: &str, options: &Options) -> Result<Translation, String> {
+   match options.service {
+      Service::LibreTranslate => {
+         let url = options.libre_endpoint.trim();
+         if !libre_url_allowed(url) {
+            return Err("Use an HTTPS translation URL or the local port 5000".to_owned());
          }
+         let body = LibreBody {
+            q: text.to_owned(),
+            source: "auto".to_owned(),
+            target: base_language(target),
+            format: "text".to_owned(),
+            api_key: options.libre_key.trim().to_owned(),
+         }.to_json();
+         let response = post(url.to_owned(), body, vec![]).await?;
+         let parsed = LibreResponse::parse(&response).ok_or("Invalid LibreTranslate response")?;
+         Ok(Translation {
+            text: parsed.translated_text,
+            from: parsed.detected_language.map(|lang| lang.language).unwrap_or_default(),
+         })
       },
-      Service::KagiBest => {
-         if token.trim().is_empty() {
-            write(
-               Level::Warn,
-               "Kagi is selected without a session token, using Google",
-            );
-            google(text, target).await
-         } else {
-            kagi(token.trim(), true, text, target).await
+      Service::DeepLFree | Service::DeepLPro => {
+         let key = options.deepl_key.trim();
+         if key.is_empty() {
+            return Err("Configure your DeepL API key first".to_owned());
          }
+         let url = match options.service {
+            Service::DeepLFree => "https://api-free.deepl.com/v2/translate",
+            _ => "https://api.deepl.com/v2/translate",
+         };
+         let target_lang = match target.to_ascii_uppercase().as_str() {
+            "EN" => "EN-US".to_owned(),
+            "PT" => "PT-BR".to_owned(),
+            other => other.to_owned(),
+         };
+         let body = DeepLBody { text: vec![text.to_owned()], target_lang }.to_json();
+         let response = post(url.to_owned(), body, vec![
+            ("Authorization".to_owned(), format!("DeepL-Auth-Key {key}")),
+         ]).await?;
+         let parsed = DeepLResponse::parse(&response).ok_or("Invalid DeepL response")?;
+         let first = parsed.translations.into_iter().next().ok_or("Empty DeepL response")?;
+         Ok(Translation { text: first.text, from: first.detected_source_language })
       },
    }
-}
-
-fn url_encode(value: &str) -> String {
-   let mut out = String::with_capacity(value.len());
-   for byte in value.as_bytes() {
-      match *byte {
-         b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-            out.push(*byte as char)
-         },
-         _ => out.push_str(&format!("%{byte:02X}")),
-      }
-   }
-   out
 }
 
 fn show_under(id: u64, text: String) {
@@ -325,9 +227,9 @@ async fn translate_message(id: u64, content: &str, quiet: bool) {
    }
    let options = Options::load();
    let target = options.target.trim();
-   let target = if target.is_empty() { "en" } else { target };
+   let target = if target.is_empty() { "es" } else { target };
    let translation =
-      match translate(content.trim(), target, options.service, &options.kagi_token).await {
+      match translate(content.trim(), target, &options).await {
          Ok(translation) => translation,
          Err(err) => {
             if !quiet {
@@ -342,12 +244,12 @@ async fn translate_message(id: u64, content: &str, quiet: bool) {
       || translation.text.trim() == content.trim()
    {
       if !quiet {
-         let name = language_name(&base_language(target)).await;
-         show_under(id, format!("Already in {name}"));
+         show_under(id, format!("Already in {target}"));
       }
       return;
    }
-   show_under(id, format!("{} ({})", translation.text, translation.label));
+   let label = if translation.from.is_empty() { "auto" } else { &translation.from };
+   show_under(id, format!("{} ({label})", translation.text));
 }
 
 struct Translate;
@@ -355,7 +257,9 @@ struct Translate;
 #[sunbird_sdk::plugin(
    settings: Options,
    grants: [gateway, http],
-   description: "Translates messages from the message menu, or every message in selected channels, using Kagi or Google",
+   enabled: false,
+   description: "Opt-in manual or per-channel translation using your LibreTranslate server or official DeepL API",
+   warning: "Selected message text is sent to your configured provider. Automatic translation is off until channel IDs are set.",
    version: "0.3.1",
    author: "amaanq",
 )]

@@ -25,4 +25,21 @@ Expected first milestone: Discord starts normally, retains official account acce
 
 ## Validation
 
-Reported by the tester: Phoenix Stable 2.0.101321 x86-64; Authenticode valid; sigscan exit 0 (135 checks, including non-applicable checks). No runtime test of this branch yet. Revalidate a newer build before loading.
+Reported by the tester: Phoenix Stable 2.0.101321 x86-64; Authenticode valid; sigscan exit 0 (135 checks, including non-applicable checks). The tester confirmed that the modified launcher starts official Discord normally and the Sunbird settings are visible. Revalidate a newer build before loading.
+
+## Local plugins (stage 2)
+
+With Discord closed, install Binaryen (ensure `wasm-opt --version` works, or set `WASM_OPT` to the executable path). Rustup will select the nightly toolchain specified in plugins/rust-toolchain.toml for the wasm build.
+
+```powershell
+.\scripts\phoenix-mod-plugins.ps1
+.\scripts\phoenix-mod-test.ps1
+```
+
+The script builds only desktop-themes and translate, validates both packed component headers, copies them to the isolated plugins folder, and seeds two example CSS themes without overwriting user files. Use -BuildOnly to build without installing. No upstream catalog is required. Normal Discord startup remains unchanged.
+
+In User Settings -> Sunbird -> Plugins, enable desktop-themes if needed. Use the Themes tab for local .theme.css files or desktop-themes settings for presets. Use one theme mechanism at a time. The file format supports Phoenix semantic tokens, not arbitrary Electron CSS.
+
+Translate is disabled by default. Enable it explicitly, select the provider and destination language (Spanish by default), then right-click a text message and choose Translate. LibreTranslate uses a local server at http://127.0.0.1:5000/translate by default; start your own server first or configure a trusted HTTPS endpoint. DeepL API Free/Pro require your own API key. No embedded provider key or silent fallback. Message content is sent only to the selected provider when manually requested or when its channel ID is explicitly configured. A local server can keep translation local. Automatic channels default to empty.
+
+No Windows build or live plugin test of stage 2 has been performed by the maintainer of this patch. Do not use the upstream updater/catalog in this experimental branch.

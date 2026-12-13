@@ -1,0 +1,17 @@
+/**
+ * @name Phoenix Midnight
+ * @description Local dark theme for Discord Phoenix
+ * @author PhoenixMod
+ * @version 1.0.0
+ * @mode dark
+ */
+:root {
+  --bg-tertiary: #0b0d14;
+  --bg-secondary: #0f121c;
+  --bg-primary: #141825;
+  --bg-elevated: #191e2e;
+  --accent-color: #7289da;
+  --text-normal: #eef1fa;
+  --text-muted: #9ba5c0;
+  --ui-border-color: #252c42;
+}
