@@ -996,28 +996,28 @@ mod windows {
          .filter(|dir| !dir.is_empty())
          .map(PathBuf::from)
          .context("Windows didn't say where your AppData folder is (LOCALAPPDATA is unset).")?;
-      let home = local.join("Sunbird");
-      let (self_updated, channel_var) = take_env();
+      let (_self_updated, channel_var) = take_env();
       let mut args = env::args_os().skip(1).peekable();
       if let Some(pid) = wait_pid(&mut args)? {
          wait_for_exit(pid, Duration::from_secs(15));
       }
-      let asked = asked_channel(&mut args, channel_var.as_deref())?;
+      let _asked = asked_channel(&mut args, channel_var.as_deref())?;
       let asked_app = discord_arg(&mut args)?;
-      if args.peek().is_some_and(|arg| arg == "--uninstall") {
-         uninstall(&local, &home, asked_app.as_deref());
-         return Ok(());
-      }
-      if args.peek().is_some_and(|arg| arg == "--install-discord") {
-         return reinstall_discord(&local, &home, asked);
+      if args.peek().is_some_and(|arg| arg == "--uninstall" || arg == "--install-discord") {
+         misstep::bail!("PhoenixMod uses the official Discord installation; installer commands are disabled.");
       }
       let args: Vec<OsString> = args.collect();
-      let installing =
-         !dev_run(&args) && !same_file(&env::current_exe()?, &home.join("sunbird.exe"));
+      if !dev_run(&args) {
+         misstep::bail!("PhoenixMod requires an explicit local DLL; no downloads or installation are performed.");
+      }
       let mut args = args.into_iter().peekable();
-      let Some(app) = discord_app(&local, &home, asked_app, installing, asked)? else {
-         return Ok(());
-      };
+      let official = local.join("Discord");
+      let dir = asked_app.unwrap_or_else(|| official.clone());
+      let app = crate::discord::app_in(&dir).context("Discord Stable Phoenix is not installed")?;
+      let root = crate::channel::root(&app).context("Expected an official Discord channel installation")?;
+      if root.canonicalize()? != official.canonicalize()? {
+         misstep::bail!("This experimental launcher supports only the official Discord Stable installation.");
+      }
       let mut no_runtime = false;
       while args
          .next_if(|arg| arg == "--no-runtime" || arg == "--gate-only")
@@ -1033,18 +1033,8 @@ mod windows {
       {
          no_runtime = true;
       }
-      let launcher = if explicit.is_some() {
-         env::current_exe()?
-      } else {
-         home.join("sunbird.exe")
-      };
-      let dll = if let Some(path) = &explicit {
-         PathBuf::from(path)
-      } else if let Some(dll) = install(&local, &home, &app, self_updated, asked)? {
-         dll
-      } else {
-         return Ok(());
-      };
+      let launcher = env::current_exe()?;
+      let dll = explicit.as_ref().map(PathBuf::from).context("Expected a local DLL path")?;
       let dll = dll
          .canonicalize()
          .context("Sunbird couldn't find its phoenix.dll. Open Sunbird again to download it.")?;
@@ -1092,11 +1082,7 @@ mod windows {
          }
       }
 
-      if let Err(err) = crate::discord::apply(&home, &app) {
-         alert(&format!("{err:#}"));
-      }
-      // An update may have renamed the executable.
-      let exe = crate::discord::client(&app).unwrap_or(exe);
+      // Discord owns this installation and its updates; never replace its files.
       set_restart_env(&launcher, explicit.as_ref().map(|_| dll.as_path()), no_runtime);
       launch(&exe, &app, &dll, &args).context(
          "Sunbird couldn't start Discord. If an antivirus blocked it, allow Sunbird and open it \

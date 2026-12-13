@@ -40,11 +40,11 @@ pub struct LauncherConfig {
 impl Default for LauncherConfig {
    fn default() -> Self {
       Self {
-         onboarded:          false,
-         auto_start:         true,
+         onboarded:          true,
+         auto_start:         false,
          start_minimized:    false,
-         auto_update:        true,
-         patch_build_expiry: true,
+         auto_update:        false,
+         patch_build_expiry: false,
          developer_mode:     false,
          channel:            Channel::Stable,
       }
@@ -212,11 +212,11 @@ mod tests {
       assert_eq!(LauncherConfig::parse(""), LauncherConfig::default());
       let defaults = LauncherConfig::default();
       assert!(
-         !defaults.onboarded
-            && defaults.auto_start
+         defaults.onboarded
+            && !defaults.auto_start
             && !defaults.start_minimized
-            && defaults.auto_update
-            && defaults.patch_build_expiry
+            && !defaults.auto_update
+            && !defaults.patch_build_expiry
             && !defaults.developer_mode
             && defaults.channel == Channel::Stable
       );

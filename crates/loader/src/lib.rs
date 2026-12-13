@@ -120,12 +120,7 @@ fn desktop() {
    #[cfg(target_os = "linux")]
    linux::name_timezone();
    if env::var_os("SUNBIRD_GATE_ONLY").is_some() {
-      let gate_only = || phoenix_runtime_desktop::open_gate_only(&home());
-      match panic::catch_unwind(AssertUnwindSafe(gate_only)) {
-         Ok(Ok(())) => log::info!("SUNBIRD_GATE_ONLY: only the access gate is open"),
-         Ok(Err(err)) => log::error!("phoenix could not open the access gate: {err}"),
-         Err(_) => log::error!("phoenix panicked while opening the access gate"),
-      }
+      log::info!("PhoenixMod: no-runtime mode, leaving Discord unmodified");
       return;
    }
    let started = std::time::Instant::now();
@@ -271,7 +266,7 @@ fn home() -> PathBuf {
                .map_or_else(env::temp_dir, PathBuf::from)
                .join("DiscordPhoenix")
          })
-         .join("sunbird")
+         .join("phoenix-mod")
    }
 }
 

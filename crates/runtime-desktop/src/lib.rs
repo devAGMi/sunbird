@@ -447,17 +447,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    located::load(&image, home);
    let ix = located::LazyIndex::new(&image);
    located::prefetch(&ix);
-   critical("access_gate", open_access_gate(&image, &ix));
-   open_gate_extras(&image, &ix);
-   match config::read(home) {
-      Some(config) if config.patch_build_expiry => {
-         feature("build_expiry", || remove_build_expiry(&image, &ix));
-      },
-      Some(_) => {},
-      None => log::warn!(
-         "launcher.conf exists but cannot be read, leaving build expiry as shipped"
-      ),
-   }
+   // Official Phoenix access and build expiry are left to Discord.
+   log::info!("PhoenixMod: official access and build checks unchanged");
    settings::install(&image, &ix);
    critical(
       "gpui",
@@ -472,7 +463,6 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    );
    #[cfg(windows)]
    feature("restart", || restart::install(&image));
-   feature("staff", || staff::prepare(&ix));
    #[cfg(windows)]
    modal::install_redraw(&ix);
    #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -525,23 +515,18 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    if X86_CODE {
       views::install(&ix);
    }
-   feature("spotify", || spotify::install(&ix));
    feature("sidebar", || sidebar::install(&image, &ix));
    feature("forward", || forward::install(&ix));
    feature("user_link", || user_link::install(&ix));
    feature("reactions", || reactions::install(&ix));
-   feature("super_reactions", || super_reactions::install(&image, &ix));
    #[cfg(target_os = "linux")]
    feature("titlebar", || titlebar::install(&image, &ix));
    feature("toolbar", || toolbar::install(&image, &ix));
    feature("badges", || badges::install(&image, &ix));
-   feature("emoji", || emoji::install(&image, &ix));
-   feature("sticker", || sticker::install(&image, &ix));
    #[cfg(any(x86_desktop, arm64_desktop))]
    feature("gif_paste", || gif_paste::install(&image, &ix));
    #[cfg(any(x86_desktop, arm64_desktop))]
    feature("voice_join", || voice_join::install(&image, &ix));
-   feature("stream", || stream::install(&image, &ix));
    #[cfg(all(target_os = "linux", x86_desktop))]
    feature("wheel", || wheel::install(&image, &ix));
    #[cfg(x86_desktop)]
@@ -601,24 +586,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    Ok(())
 }
 
-/// Opens the access gate for testing Discord without the plugin runtime.
-pub fn open_gate_only(home: &Path) -> Result<(), Error> {
-   phoenix_runtime::set_platform(&Desktop);
-   let image = phoenix_runtime::target()?;
-   let ix = located::LazyIndex::new(&image);
-   let _ = open_access_gate(&image, &ix);
-   open_gate_extras(&image, &ix);
-   match config::read(home) {
-      Some(config) if config.patch_build_expiry => {
-         remove_build_expiry(&image, &ix);
-      },
-      Some(_) => {},
-      None => log::warn!(
-         "launcher.conf exists but cannot be read, leaving build expiry as shipped"
-      ),
-   }
-   #[cfg(windows)]
-   restart::install(&image);
+/// Compatibility entry point: no runtime and no access or expiry patches.
+pub fn open_gate_only(_home: &Path) -> Result<(), Error> {
    Ok(())
 }
 
@@ -652,90 +621,6 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
    started
 }
 
-/// Desktop Phoenix shows "This app isn't available for your account" from
-/// `libdiscord_ops_surfaces::client_access::ClientAccessGate`, and blocks the
-/// login on it. One function reads it (1 blocked, 2 no gate, also what a
-/// missing value reads as), and the gate is only considered while it is not 2:
-/// its small caller is `signed_in && access(..) != 2`. This makes it return 2.
-/// Discord settles on the gate within its first frames, so the loader calls
-/// this from `DllMain` or the constructor, before Discord's own code.
-fn open_access_gate(
-   image: &Image<'static>,
-   ix: &crate::located::LazyIndex<'_>,
-) -> Result<(), String> {
-   /// `mov al, 2; ret`
-   const ALLOWED: [u8; 3] = [0xB0, 0x02, 0xC3];
-
-   let allowed = if X86_CODE {
-      &ALLOWED[..]
-   } else {
-      &phoenix_sigs::locate::NO_GATE[..]
-   };
-   let access = located::ACCESS_GATE
-      .get(ix)
-      .inspect_err(|err| log::warn!("access gate: {err}, leaving it"))?;
-   // SAFETY: Discord's own code, written from `DllMain` or the constructor
-   // before it runs.
-   match unsafe { image.write_code(access, allowed) } {
-      Ok(()) => {
-         log::info!("access gate: open");
-         Ok(())
-      },
-      Err(err) => {
-         log::error!("access gate: {err}");
-         Err(err.to_string())
-      },
-   }
-}
-
-/// What opens beside the gate: message alerts a gated client drops, and on
-/// macOS the webview stacking hCaptcha needs.
-fn open_gate_extras(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
-   health::feature("notification_gate", || close_enforced(image, ix));
-   // Linux's webviews have no frame to order under.
-   #[cfg(target_os = "macos")]
-   if !X86_CODE {
-      health::feature("webview_pages", || keep_pages_over_frame(image, ix));
-   }
-}
-
-/// Makes `client_access::enforced` answer false, so no check drops message
-/// alerts for a gated account, notifications and their sounds included.
-fn close_enforced(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
-   use phoenix_sigs::locate::{RETURN_FALSE, X86_RETURN_FALSE};
-   let answer: &[u8] = if X86_CODE { &X86_RETURN_FALSE } else { &RETURN_FALSE };
-   let enforced = located::get("locate::access_enforced", || {
-      phoenix_sigs::locate::access_enforced(ix).map(|func| func.start)
-   });
-   // SAFETY: as for the access function in `open_access_gate`.
-   match enforced.map(|at| unsafe { image.write_code(at, answer) }) {
-      Ok(Ok(())) => log::info!("access gate: not enforced, message alerts are on"),
-      Ok(Err(err)) => log::error!("access gate: {err}"),
-      Err(err) => log::warn!("access gate: {err}, message alerts stay off"),
-   }
-}
-
-/// Keeps macOS embedded webviews above `GPUIView` so mouse clicks reach
-/// interactive modals like hCaptcha (release builds ignore
-/// `LIBDISCORD_MAC_PAGES_OVER_FRAME`).
-#[cfg(target_os = "macos")]
-fn keep_pages_over_frame(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
-   let func = match located::get("macos::pages_under_frame", || {
-      phoenix_sigs::locate::macos::pages_under_frame(ix)
-   }) {
-      Ok(func) => func,
-      Err(err) => {
-         log::warn!("webview pages_under_frame: {err}, leaving it");
-         return;
-      },
-   };
-   // SAFETY: Discord's own code, written from the constructor before it runs.
-   match unsafe { image.write_code(func, &phoenix_sigs::locate::RETURN_FALSE) } {
-      Ok(()) => log::info!("webview: pages_under_frame disabled @ {func:#x}"),
-      Err(err) => log::error!("webview pages_under_frame: {err}"),
-   }
-}
-
 /// Hooks every gateway handler's entry directly on arm64: some hosts call a
 /// handler directly past the registry (macOS deletes your own message that
 /// way). Each stub passes its own trampoline in `x3` so events missing from the
@@ -761,31 +646,6 @@ fn route_direct_calls(image: &Image<'static>) {
       "desktop: {hooked} of {} gateway handlers hooked for direct calls",
       handlers.len()
    );
-}
-
-/// Rewrites `build_expiry`'s state to its own "not expiring" path, so a build
-/// past its 14-day window keeps connecting instead of dropping the gateway
-/// and blocking on "Build expired".
-fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   let found = match located::BUILD_EXPIRY.get(ix) {
-      Ok(found) => found,
-      Err(err) => {
-         log::warn!("build expiry: {err}, leaving it");
-         return;
-      },
-   };
-   // The function's own "not expiring" tail, which reads nothing relative to
-   // where it runs.
-   let Some(never) = image.read(found.tail, found.len).map(<[u8]>::to_vec) else {
-      log::warn!("build expiry: the tail at {:#x} is not mapped, leaving it", found.tail);
-      return;
-   };
-   // SAFETY: Discord's own code, written from `DllMain` or the constructor
-   // before it runs.
-   match unsafe { image.write_code(found.state, &never) } {
-      Ok(()) => log::info!("build expiry: off"),
-      Err(err) => log::error!("build expiry: {err}"),
-   }
 }
 
 impl Platform for Desktop {
@@ -1305,15 +1165,9 @@ impl Platform for Desktop {
       js::unload(ctx, plugin);
    }
 
-   fn staff(&self, image: &'static Image<'static>) {
-      staff::start(image);
-   }
+   fn staff(&self, _image: &'static Image<'static>) {}
 
-   fn gateway(&self, store: *mut c_void) {
-      // SAFETY: every registry handler takes the store state first, and this
-      // runs inside one.
-      unsafe { staff::apply(store) };
-   }
+   fn gateway(&self, _store: *mut c_void) {}
 
    fn deliver(&self, event: &str, data: &str, expires: Instant) {
       gateway_send::inject_raw(event, data, expires);
@@ -1331,14 +1185,11 @@ impl Platform for Desktop {
       // it only listens once DevTools is opened, and only for holders of this
       // start's token. `SUNBIRD_DEVTOOLS` starts it at launch, for `dev.ps1`.
       remote::require_token(&state.plugins_dir().with_file_name("debug-shell-token"));
-      if std::env::var_os("SUNBIRD_DEVTOOLS").is_some() {
-         start_shell();
-      }
       phoenix_ui_desktop::start_tray(phoenix_ui_desktop::TrayConfig {
          devtools_url:     Arc::new(start_shell),
          plugins_dir:      state.plugins_dir(),
          on_reload_all:    Some(Arc::new(phoenix_runtime::reload_all)),
-         on_check_updates: Some(Arc::new(phoenix_runtime::update::check_now)),
+         on_check_updates: None,
          on_safe_restart:  Some(Arc::new(safe_mode::restart_without_plugins)),
       });
       if let Some(reason) = safe_mode::reason() {
@@ -1361,29 +1212,10 @@ impl Platform for Desktop {
             phoenix_ui_desktop::notify("Sunbird ready", Some(&ready_body));
          }
       }
-      std::thread::spawn(discord_version::check);
-      match phoenix_ui_desktop::claim_links() {
-         Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
-         Err(err) => log::info!("discord links stay with Discord: {err}"),
-      }
-      match phoenix_ui_desktop::claim_startup() {
-         Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
-         Err(err) => log::info!("discord startup stays with Discord: {err}"),
-      }
-      // Read before an update this start installs replaces what it compares.
-      let _ = managed::applied();
-      let config = config::load();
-      if config.auto_update {
-         std::thread::spawn(|| {
-            phoenix_runtime::update::check_and_notify();
-            recovery::refresh_launcher();
-         });
-      }
-      if !health::snapshot().critical_failures().is_empty() {
-         recovery::start();
-      } else if !config.onboarded {
-         onboarding::start();
-      }
+      // Local development build: do not claim Discord startup or links,
+      // check alternate Discord builds, or auto-update from upstream.
+      log::info!("PhoenixMod: automatic upstream updates and OS integration disabled");
+
    }
 
    fn plugins_changed(&self) {
